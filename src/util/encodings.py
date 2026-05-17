@@ -232,3 +232,20 @@ def encode_unban_user(user_id: str) -> str:
 def decode_unban_user(encoded: str) -> str:
     """Decode user ID from unbanning a user."""
     return "_".join(encoded.split("_")[1:])  # username may have _
+
+
+# Weekly automation callbacks
+WEEKLY_AUTOMATION_REGEX_STRING = "^wa,"
+
+
+def encode_weekly_automation(action: str, object_id: str | None = None) -> str:
+    """Encode weekly automation action and optional object ID."""
+    if object_id is None:
+        return "wa," + action
+    return "wa," + action + "," + object_id
+
+
+def decode_weekly_automation(encoded: str) -> tuple[str, str | None]:
+    """Decode weekly automation callback into action and optional object ID."""
+    parts = encoded.split(",")
+    return parts[1], parts[2] if len(parts) > 2 else None

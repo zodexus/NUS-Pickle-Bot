@@ -1,6 +1,9 @@
 """Main application file for the Telegram bot."""
 
 import logging
+import os
+
+from datetime import time
 
 import redis
 from flask import Flask, request
@@ -19,7 +22,13 @@ from telegram.ext import (
 )
 
 from src.api.debounce_worker import bp as debounce_worker_bp
-from src.handlers import AttendanceHandler, BanHandler, GeneralHandler, PollHandler
+from src.handlers import (
+    AttendanceHandler,
+    BanHandler,
+    GeneralHandler,
+    PollHandler,
+    WeeklyAutomationHandler,
+)
 from src.repositories import attendance_repo, ban_repo, poll_group_repo, poll_repo
 from src.service import (
     AttendanceService,
@@ -27,6 +36,8 @@ from src.service import (
     PollGroupService,
     PollService,
     TelegramMessageUpdater,
+    WeeklyAutomationConfig,
+    WeeklyAutomationService,
 )
 from src.util import (
     DELETE_POLL_REGEX_STRING,
@@ -43,6 +54,7 @@ from src.util import (
     VIEW_ATTENDANCE_LISTS_REGEX_STRING,
     VIEW_ATTENDANCE_TRACKING_FORMAT_REGEX_STRING,
     VIEW_SUMMARY_REGEX_STRING,
+    WEEKLY_AUTOMATION_REGEX_STRING,
     CustomContext,
     WebhookUpdate,
     import_env,
@@ -76,6 +88,28 @@ env_variables = [
 ]
 env_config = import_env(env_variables)
 
+
+def get_optional_int(name: str) -> int | None:
+    """Gets an optional integer env var from loaded config."""
+    value = os.environ.get(name, env_config.get(name))
+    if value in (None, ""):
+        return None
+    return int(value)
+
+
+def get_optional_time(name: str, default: time) -> time:
+    """Gets an optional HH:MM time env var from loaded config."""
+    value = os.environ.get(name, env_config.get(name))
+    if value in (None, ""):
+        return default
+    hour, minute = value.split(":")
+    return time(int(hour), int(minute))
+
+
+def get_optional_str(name: str, default: str) -> str:
+    """Gets an optional string env var from loaded config."""
+    return os.environ.get(name, env_config.get(name, default))
+
 # Define configuration constants
 admin_chat_id = int(env_config["DEVELOPER_CHAT_ID"])
 context_types = ContextTypes(context=CustomContext)
@@ -96,6 +130,27 @@ poll_service = PollService(poll_repo, ban_service)
 poll_group_service = PollGroupService(poll_group_repo, poll_service)
 attendance_service = AttendanceService(attendance_repo, poll_service, ban_service)
 telegram_message_updater = TelegramMessageUpdater(redis_client, bot, qstash_client)
+weekly_automation_config = WeeklyAutomationConfig(
+    admin_chat_id=admin_chat_id,
+    non_regular_chat_id=get_optional_int("NON_REGULAR_CHAT_ID"),
+    regular_chat_id=get_optional_int("REGULAR_CHAT_ID"),
+    attendance_chat_id=get_optional_int("ATTENDANCE_CHAT_ID"),
+    non_regular_thread_id=get_optional_int("NON_REGULAR_THREAD_ID"),
+    regular_thread_id=get_optional_int("REGULAR_THREAD_ID"),
+    attendance_thread_id=get_optional_int("ATTENDANCE_THREAD_ID"),
+    timezone=get_optional_str("TIMEZONE", "Asia/Singapore"),
+    total_capacity=int(get_optional_str("SESSION_CAPACITY", "30")),
+    venue=get_optional_str("SESSION_VENUE", "USC Multipurpose Courts 14 & 15"),
+    start_time=get_optional_time("SESSION_START_TIME", time(19, 0)),
+    end_time=get_optional_time("SESSION_END_TIME", time(21, 0)),
+)
+weekly_automation_service = WeeklyAutomationService(
+    weekly_automation_config,
+    poll_service,
+    poll_group_service,
+    attendance_service,
+    bot,
+)
 
 # Instantiate internal handlers
 poll_handler = PollHandler(poll_service, poll_group_service, telegram_message_updater)
@@ -104,6 +159,9 @@ attendance_handler = AttendanceHandler(
 )
 ban_handler = BanHandler(ban_service)
 general_handler = GeneralHandler(admin_chat_id)
+weekly_automation_handler = WeeklyAutomationHandler(
+    weekly_automation_service, redis_client
+)
 
 # register handlers
 general_conv_handler = ConversationHandler(
@@ -288,6 +346,12 @@ application.add_handler(
 application.add_handler(
     CallbackQueryHandler(ban_handler.unban_user, pattern=UNBAN_USER_REGEX_STRING)
 )
+application.add_handler(
+    CallbackQueryHandler(
+        weekly_automation_handler.handle_callback,
+        pattern=WEEKLY_AUTOMATION_REGEX_STRING,
+    )
+)
 
 # Transient conversation handler
 application.add_handler(general_conv_handler)
@@ -313,3 +377,55 @@ async def webhook():
             return ("", 204)
     else:
         return ("Bad request", 400)
+
+
+def is_authorized_automation_request() -> bool:
+    """Checks the optional automation secret for cron endpoints."""
+    secret = os.environ.get("AUTOMATION_SECRET", env_config.get("AUTOMATION_SECRET"))
+    if not secret:
+        return True
+    return request.headers.get("X-Automation-Secret") == secret
+
+
+@app.route("/automation/friday_confirm", methods=["GET", "POST"])
+async def friday_confirm():
+    """Cron target for Friday 9am admin poll-template confirmation."""
+    if not is_authorized_automation_request():
+        return ("Unauthorized", 401)
+    await weekly_automation_service.send_friday_template_confirmation(admin_chat_id)
+    return ("", 204)
+
+
+@app.route("/automation/friday_publish", methods=["GET", "POST"])
+async def friday_publish():
+    """Cron target for Friday 12pm publishing after admin approval."""
+    if not is_authorized_automation_request():
+        return ("Unauthorized", 401)
+    poll_group, _ = weekly_automation_service.get_or_create_weekly_poll_group(
+        admin_chat_id
+    )
+    approved_key = f"weekly_publish_approved:{poll_group.id}"
+    approved_mode = redis_client.get(approved_key)
+    if not approved_mode:
+        await bot.send_message(
+            chat_id=admin_chat_id,
+            text=(
+                f"{poll_group.name} was not published because it was not approved "
+                "from the 9am confirmation."
+            ),
+        )
+        return ("Not approved", 202)
+    await weekly_automation_service.publish_weekly_polls(
+        poll_group.id, include_non_regulars=approved_mode == "both"
+    )
+    redis_client.delete(approved_key)
+    return ("", 204)
+
+
+@app.route("/automation/session_confirm", methods=["GET", "POST"])
+async def session_confirm():
+    """Cron target for Monday/Wednesday 9am attendance confirmation."""
+    if not is_authorized_automation_request():
+        return ("Unauthorized", 401)
+    await weekly_automation_service.send_next_session_confirmation(admin_chat_id)
+    return ("", 204)

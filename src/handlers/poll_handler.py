@@ -284,18 +284,29 @@ class PollHandler:
             show_alert=True,
         )
 
-        # Update the poll message
+        # Update the poll message. Inline-published messages have an
+        # inline_message_id; bot-sent scheduled messages should be edited directly.
         poll_group, polls = self.poll_group_service.get_full_poll_group_details(
             poll.poll_group_id
         )
-
-        await self.telegram_message_updater.update_polls_message(
-            update.callback_query.inline_message_id,
-            generate_poll_group_text(poll_group, polls, membership),
-            InlineKeyboardMarkup(build_voting_buttons(polls, membership, pollmaker_id)),
-            ParseMode.MARKDOWN_V2,
-            poll.poll_group_id,
-            membership,
+        message_text = generate_poll_group_text(poll_group, polls, membership)
+        reply_markup = InlineKeyboardMarkup(
+            build_voting_buttons(polls, membership, pollmaker_id)
+        )
+        if update.callback_query.inline_message_id:
+            await self.telegram_message_updater.update_polls_message(
+                update.callback_query.inline_message_id,
+                message_text,
+                reply_markup,
+                ParseMode.MARKDOWN_V2,
+                poll.poll_group_id,
+                membership,
+            )
+            return
+        await update.callback_query.edit_message_text(
+            message_text,
+            reply_markup=reply_markup,
+            parse_mode=ParseMode.MARKDOWN_V2,
         )
 
     async def handle_generate_next_poll_callback(

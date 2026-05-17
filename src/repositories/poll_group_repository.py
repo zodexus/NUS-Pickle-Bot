@@ -38,6 +38,15 @@ class PollGroupRepository:
             group.insert_id(str(poll_group_jsons[i]["_id"]))
         return poll_groups
 
+    def get_poll_group_by_owner_and_name(self, owner_id, name) -> PollGroup | None:
+        """Retrieves a poll group by owner and exact name."""
+        poll_group_json = self.collection.find_one({"owner_id": owner_id, "name": name})
+        if poll_group_json is None:
+            return None
+        poll_group = PollGroup.from_dict(poll_group_json)
+        poll_group.insert_id(str(poll_group_json["_id"]))
+        return poll_group
+
     def delete_poll_group(self, group_id):
         """Deletes a poll group by its ID."""
         result = self.collection.delete_one({"_id": ObjectId(group_id)})

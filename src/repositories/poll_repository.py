@@ -45,9 +45,15 @@ class PollRepository:
         )
         if len(event_polls_jsons) != len(poll_ids):
             raise PollNotFoundError(poll_ids)
-        event_polls = list(map(EventPoll.from_dict, event_polls_jsons))
-        for i, poll in enumerate(event_polls):
-            poll.insert_id(poll_ids[i])
+        event_polls_by_id = {
+            str(event_poll_json["_id"]): EventPoll.from_dict(event_poll_json)
+            for event_poll_json in event_polls_jsons
+        }
+        event_polls = []
+        for poll_id in poll_ids:
+            poll = event_polls_by_id[poll_id]
+            poll.insert_id(poll_id)
+            event_polls.append(poll)
         return event_polls
 
     def add_person_to_poll(self, poll_id: str, username: str, field: str):

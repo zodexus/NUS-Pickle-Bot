@@ -74,6 +74,14 @@ class PollGroupService:
         poll_group.insert_id(new_id)
         return poll_group
 
+    def get_poll_group_by_owner_and_name(
+        self, owner_id: int, name: str
+    ) -> PollGroup | None:
+        """Gets a poll group by owner and exact name."""
+        return self._poll_group_repository.get_poll_group_by_owner_and_name(
+            owner_id, name
+        )
+
     def get_full_poll_group_details(
         self, group_id: str
     ) -> Tuple[PollGroup, List[EventPoll]]:

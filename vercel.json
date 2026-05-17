@@ -14,6 +14,24 @@
     {
       "src": "/qstash_debounced",
       "dest": "src/api/app.py"
+    },
+    {
+      "src": "/automation/(.*)",
+      "dest": "src/api/app.py"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/automation/friday_confirm",
+      "schedule": "0 1 * * 5"
+    },
+    {
+      "path": "/automation/friday_publish",
+      "schedule": "0 4 * * 5"
+    },
+    {
+      "path": "/automation/session_confirm",
+      "schedule": "0 1 * * 1,3"
     }
   ]
 }
